@@ -96,6 +96,25 @@ window.__ModuleLoader__.load({
 
       useEffect(function () { load() }, [load])
 
+      // The toggle is applied on the host loader immediately, but a plugin's
+      // already-rendered browser half (e.g. a pet, a sidebar tweak) only clears
+      // or restores on a page reload. Reload once after a successful switch so
+      // the UI genuinely reflects the new state immediately.
+      function reloadSoon(message) {
+        setError('')
+        setPlugins(null)
+        // Show a transient full-screen overlay, then reload the page so the
+        // plugin's browser half fully reflects the new (de)activated state.
+        var fade = document.createElement('div')
+        fade.style.cssText =
+          'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;' +
+          'background:rgba(8,10,14,.6);color:#fff;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;' +
+          'letter-spacing:.02em;'
+        fade.textContent = message
+        try { document.body.appendChild(fade) } catch (_) {}
+        setTimeout(function () { window.location.reload() }, 700)
+      }
+
       function toggle(p) {
         if (working) return
         var target = !p.enabled
@@ -109,7 +128,7 @@ window.__ModuleLoader__.load({
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
-            return load()
+            reloadSoon('已生效，正在刷新页面…')
           })
           .catch(function (err) { setError('操作失败：' + err.message) })
           .finally(function () { setWorking(null) })
@@ -123,7 +142,7 @@ window.__ModuleLoader__.load({
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
-            return load()
+            reloadSoon('已全部恢复开启，正在刷新页面…')
           })
           .catch(function (err) { setError('恢复失败：' + err.message) })
           .finally(function () { setWorking(null) })
@@ -179,7 +198,7 @@ window.__ModuleLoader__.load({
         React.createElement('style', null, CSS),
         React.createElement('h3', null, '插件管理'),
         React.createElement('p', { className: 'dpm-hint' },
-          '查看并临时打开/关闭插件，开关即时生效，关闭状态会跨重启保持。'),
+          '查看并临时打开/关闭插件：切换后自动刷新页面使界面完全生效（无需重启 dsh）；关闭状态会跨重启保持。'),
         error ? React.createElement('div', { className: 'dpm-err' }, error) : null,
         body,
         React.createElement('div', { className: 'dpm-bar' },
