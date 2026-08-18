@@ -76,12 +76,36 @@ window.__ModuleLoader__.load({
       '.dpm-scope .dpm-btn:disabled{opacity:.4;cursor:default;}',
       '.dpm-scope .dpm-bar{display:flex;gap:8px;margin:14px 0 0;align-items:center;}',
       '.dpm-scope .dpm-empty{color:var(--dsw-alias-label-secondary,#8b93a1);padding:18px 4px;font-size:13px;}',
+      '.dpm-scope .dpm-mode{display:flex;align-items:center;gap:8px;margin:2px 0 12px;padding:8px 12px;background:var(--dsw-alias-bg-layer-2,#f3f4f6);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;font-size:12px;}',
+      '.dpm-scope .dpm-mode-label{color:var(--dsw-alias-label-secondary,#8b93a1);}',
+      '.dpm-scope .dpm-mode-hint{color:var(--dsw-alias-label-primary,#e6e6e6);font-weight:600;}',
+      '.dpm-scope .dpm-note{color:var(--dsw-alias-state-success-primary,#2f9e6e);margin:8px 0;font-size:12px;}',
     ].join('\n')
 
     function PluginManagerSection() {
       var [plugins, setPlugins] = useState(null)
       var [error, setError] = useState('')
+      var [note, setNote] = useState('')
       var [working, setWorking] = useState(null)
+      var [autoReload, setAutoReload] = useState(function () {
+        var v = '1'
+        try {
+          var saved = window.localStorage.getItem('dsh-plugin-manager.autoreload')
+          if (saved !== null) v = saved
+        } catch (_) {}
+        return v === '1'
+      })
+
+      function setRefreshMode(stepToAuto) {
+        setAutoReload(stepToAuto)
+        try {
+          window.localStorage.setItem(
+            'dsh-plugin-manager.autoreload',
+            stepToAuto ? '1' : '0',
+          )
+        } catch (_) {}
+        setNote(stepToAuto ? '已切换到自动刷新模式' : '已切换到手动刷新模式（开关后请手动刷新页面）')
+      }
 
       var load = useCallback(function () {
         setError('')
@@ -128,7 +152,12 @@ window.__ModuleLoader__.load({
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
-            reloadSoon('已生效，正在刷新页面…')
+            if (autoReload) {
+              reloadSoon('已生效，正在刷新页面…')
+            } else {
+              setNote('已切换，请手动刷新页面（或点「刷新」）使界面完全生效')
+              return load()
+            }
           })
           .catch(function (err) { setError('操作失败：' + err.message) })
           .finally(function () { setWorking(null) })
@@ -142,7 +171,12 @@ window.__ModuleLoader__.load({
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
-            reloadSoon('已全部恢复开启，正在刷新页面…')
+            if (autoReload) {
+              reloadSoon('已全部恢复开启，正在刷新页面…')
+            } else {
+              setNote('已全部恢复开启，请手动刷新页面（或点「刷新」）')
+              return load()
+            }
           })
           .catch(function (err) { setError('恢复失败：' + err.message) })
           .finally(function () { setWorking(null) })
@@ -194,11 +228,27 @@ window.__ModuleLoader__.load({
         ]
       }
 
+      var modeRow = React.createElement('div', { className: 'dpm-mode' },
+        React.createElement('span', { className: 'dpm-mode-label' }, '切换后刷新页面'),
+        React.createElement('button', {
+          className: 'dpm-switch',
+          role: 'switch',
+          'aria-checked': String(autoReload),
+          'aria-label': autoReload ? '自动刷新（切换后自动刷新页面）' : '手动刷新（切换后不自动刷新）',
+          'data-on': String(autoReload),
+          onClick: function () { setRefreshMode(!autoReload) },
+        }),
+        React.createElement('span', { className: 'dpm-mode-hint' },
+          autoReload ? '自动' : '手动'),
+      )
+
       return React.createElement('div', { className: 'dpm-scope' },
         React.createElement('style', null, CSS),
         React.createElement('h3', null, '插件管理'),
         React.createElement('p', { className: 'dpm-hint' },
-          '查看并临时打开/关闭插件：切换后自动刷新页面使界面完全生效（无需重启 dsh）；关闭状态会跨重启保持。'),
+          '查看并临时打开/关闭插件：默认自动刷新页面使前端界面完全生效（无需重启 dsh）；可切到手动刷新；关闭状态会跨重启保持。'),
+        modeRow,
+        note ? React.createElement('div', { className: 'dpm-note' }, note) : null,
         error ? React.createElement('div', { className: 'dpm-err' }, error) : null,
         body,
         React.createElement('div', { className: 'dpm-bar' },

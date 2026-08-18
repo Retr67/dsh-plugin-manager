@@ -5,7 +5,7 @@ DeepSeek Harness (DSH) 插件管理器：在 WebUI **设置 → 插件 → 插�
 - 入口位于 **设置 → 插件 → 插件管理**（作为 `settings.plugins.tab` 槽位注册的一个标签页，与自带「可配置」标签并列）。
 - **用户插件**（可开关）：你在 `profile/package.json` 里安装的社区插件 + 你自己在 `cordis.patch.yml` 里加的条目（如 MCP 桥梁）。
 - **系统组件**（只读）：DSH 自带的 host/web 基础设施，只展示、不提供开关，避免误关导致 Harness 起不来。
-- 开关**无需重启 dsh**：走的是 Cordis loader 的 `entry.update({ disabled })`（与官方 dsh-market 主题开关同一条路）。切换后**自动刷新网页**，让带前端界面的插件（桌宠、侧边栏等）也立即完全生效。
+- 开关**无需重启 dsh**：走的是 Cordis loader 的 `entry.update({ disabled })`（与官方 dsh-market 主题开关同一条路）。默认在切换后**自动刷新网页**，让带前端界面的插件（桌宠、侧边栏等）也立即完全生效；也可在面板里切到**手动刷新**模式（选择保存在浏览器 localStorage）。
 - **跨重启保持**：被关闭的插件 id 会记在 `<profile>/.plugin-manager/state.json`，下次启动时自动回放为关闭，直到你把它打开。
 - 「全部恢复开启」按钮一键清空所有保持关闭的插件。
 
