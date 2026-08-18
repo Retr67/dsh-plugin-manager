@@ -298,6 +298,13 @@ function sendJson(response, status, payload) {
 /** Register routes + boot-replay/self-heal; returns a disposer. */
 function mount(host, dir) {
   const persisted = readPersistedIds(dir)
+  // Ids currently being toggled by an explicit user action. The self-healing
+  // guard below must not fight an explicit re-enable: re-enabling an entry
+  // re-inits its fiber, which emits `internal/plugin` while the id may still
+  // be present in `persisted` — without this guard the guard would re-disable
+  // the very plugin the user just turned on (an off-by-one where a second
+  // click only clears the badge but not re-enable).
+  const inFlight = new Set()
   const disposers = []
 
   // Replay persisted disables at boot. Entries may not exist yet, so the
@@ -309,7 +316,10 @@ function mount(host, dir) {
   // persisted-disabled plugin back). setEntryDisabled is idempotent and
   // expands groups to their children, so re-asserting the full set is safe.
   const onPlugin = () => {
-    for (const id of persisted) void setEntryDisabled(host, id, true)
+    for (const id of persisted) {
+      if (inFlight.has(id)) continue
+      void setEntryDisabled(host, id, true)
+    }
   }
   if (typeof host.on === 'function') host.on('internal/plugin', onPlugin)
 
@@ -382,6 +392,7 @@ function mount(host, dir) {
           return
         }
         try {
+          inFlight.add(id)
           const ok = await setEntryDisabled(host, id, !enabled)
           if (!ok) {
             sendJson(response, 502, { error: 'no live loader entry to toggle' })
@@ -395,6 +406,8 @@ function mount(host, dir) {
           sendJson(response, 500, {
             error: error instanceof Error ? error.message : String(error),
           })
+        } finally {
+          inFlight.delete(id)
         }
       },
     }),
@@ -415,7 +428,9 @@ function mount(host, dir) {
           return
         }
         try {
-          for (const id of persisted) await setEntryDisabled(host, id, false)
+          const ids = [...persisted]
+          for (const id of ids) inFlight.add(id)
+          for (const id of ids) await setEntryDisabled(host, id, false)
           persisted.clear()
           writePersistedIds(dir, persisted)
           sendJson(response, 200, { ok: true, cleared: true })
@@ -423,6 +438,8 @@ function mount(host, dir) {
           sendJson(response, 500, {
             error: error instanceof Error ? error.message : String(error),
           })
+        } finally {
+          inFlight.clear()
         }
       },
     }),
