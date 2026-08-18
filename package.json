@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-manager",
   "version": "0.1.0",
-  "description": "DeepSeek Harness (DSH) 插件管理器：在 WebUI 里可视化查看、临时打开/关闭其他插件，热生效并可跨重启保持。",
+  "description": "DeepSeek Harness (DSH) 插件管理器：在 WebUI 里可视化查看、临时打开/关闭其他插件；无需重启 dsh，切换后自动刷新页面生效并跨重启保持。",
   "type": "module",
   "license": "MIT",
   "files": [
