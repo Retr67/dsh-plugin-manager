@@ -1,0 +1,6 @@
+# dsh bundle layer: mount the plugin-manager host (dsh/index.js via the
+# package root export). The browser half (dsh/client.js) is served from the
+# package's `./client` export and needs no bundle-layer entry of its own.
+- insert:
+    - id: plugin-manager
+      name: 'dsh-plugin-manager'

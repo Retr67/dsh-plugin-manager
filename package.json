@@ -1,0 +1,42 @@
+{
+  "name": "dsh-plugin-manager",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness (DSH) 插件管理器：在 WebUI 里可视化查看、临时打开/关闭其他插件，热生效并可跨重启保持。",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dsh",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "dsh/index.js",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./dsh": "./dsh/index.js",
+    "./package.json": "./package.json",
+    "./client": "./dsh/client.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "slots"
+      ],
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "manager",
+    "toggle",
+    "bundle"
+  ]
+}

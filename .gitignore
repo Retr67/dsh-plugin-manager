@@ -1,0 +1,15 @@
+# node
+node_modules/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# local runtime state (never commit)
+.plugin-manager/
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
