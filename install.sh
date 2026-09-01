@@ -1,23 +1,21 @@
 #!/usr/bin/env sh
 # One-command installer for dsh-plugin-manager into a DeepSeek Harness profile.
 #
+# Uses the standard dsh plugin install command:
+#   npx -y @deepseek-ai/dsh plugin --profile <profile> add <repo-url>
+#
 # Usage:
-#   ./install.sh                 # install into profile 'web' from this repo path
+#   ./install.sh                 # install into profile 'web' from the GitHub repo
 #   ./install.sh -p myprofile    # pick a different profile
-#   ./install.sh -s "github:owner/repo"   # install from GitHub once published
+#   ./install.sh -s "github:Retr67/dsh-plugin-manager"   # custom source spec
 #
-# This wraps the official `dsh plugin --profile <name> add <spec>` command,
-# which installs the dependency AND auto-registers the bundle (because the
-# package declares `dsh.bundle`). Restart dsh afterwards, then open
+# After installation, restart dsh web and refresh the browser, then open
 # Settings -> Plugins -> Plugin Manager.
-#
-# Windows note: when run under Git Bash / MSYS2 this script converts the local
-# path to Windows form via cygpath so pnpm (a Windows-native tool) can resolve
-# it. On POSIX it uses the plain POSIX path.
 
 set -e
 
 PROFILE="web"
+REPO="https://github.com/Retr67/dsh-plugin-manager.git"
 SPEC=""
 
 while [ "$#" -gt 0 ]; do
@@ -37,28 +35,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "$SPEC" ]; then
-  SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-  OWN_REPO_PATH="$SCRIPT_DIR"
-  # Git Bash / MSYS: translate /d/... -> D:/... for the native pnpm binary.
-  if command -v cygpath >/dev/null 2>&1; then
-    OWN_REPO_PATH=$(cygpath -w "$SCRIPT_DIR" | tr '\' '/')
-  fi
-  SPEC="file:$OWN_REPO_PATH"
-  echo "Using local source: $SPEC"
+if [ -n "$SPEC" ]; then
+  SOURCE="$SPEC"
+else
+  SOURCE="$REPO"
 fi
 
-echo "Installing dsh-plugin-manager into profile '$PROFILE' from: $SPEC"
+echo "Installing dsh-plugin-manager into profile '$PROFILE' from: $SOURCE"
 
-command -v dsh >/dev/null 2>&1 || {
-  echo "error: 'dsh' not found on PATH — is DeepSeek Harness installed?" >&2
-  exit 127
-}
-
-dsh plugin --profile "$PROFILE" add "$SPEC"
+npx -y @deepseek-ai/dsh plugin --profile "$PROFILE" add "$SOURCE"
 
 echo ""
 echo "OK: dsh-plugin-manager installed into profile '$PROFILE'."
 echo "Next steps:"
-echo "  1. Restart dsh."
-echo "  2. Open  Settings -> Plugins -> Plugin Manager  to manage plugins."
+echo "  1. Restart dsh web."
+echo "  2. Refresh the browser page."
+echo "  3. Open Settings -> Plugins -> Plugin Manager to manage plugins."
