@@ -23,11 +23,16 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
+  lstatSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, isAbsolute, dirname } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fromPanel } from './panel.js'
 
 export const name = 'dsh-plugin-manager'
 export const inject = []
@@ -51,10 +56,14 @@ function argvProfile() {
   const flag = argv.indexOf('--profile')
   if (flag !== -1 && flag + 1 < argv.length && !argv[flag + 1].startsWith('-'))
     return argv[flag + 1]
-  return undefined
+  const inline = argv.find(arg => arg.startsWith('--profile='))
+  if (inline) return inline.slice('--profile='.length)
+  return argv[2] && !argv[2].startsWith('-') && !/[\\/]/.test(argv[2]) ? argv[2] : undefined
 }
 
 function resolveProfileDir(profile) {
+  if (typeof profile !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,99}$/u.test(profile)
+      || profile.endsWith('.') || profile.toLowerCase() === 'node_modules') throw new Error('配置名称无效。')
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   return join(home, 'profiles', profile)
 }
@@ -63,20 +72,58 @@ function stateFileOf(dir) {
   return join(dir, '.plugin-manager', 'state.json')
 }
 
-function readPersistedIds(dir) {
-  try {
-    const parsed = JSON.parse(readFileSync(stateFileOf(dir), 'utf8'))
-    if (Array.isArray(parsed?.disabled)) return new Set(parsed.disabled)
-  } catch {}
-  return new Set()
+const validId = id => typeof id === 'string' && /^[\w.-]{1,150}$/.test(id) &&
+  !['__proto__', 'prototype', 'constructor'].includes(id)
+const safePackage = value => typeof value === 'string' && /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/.test(value)
+
+function checkStorage(dir) {
+  const file = stateFileOf(dir)
+  for (const path of [dir, dirname(file), file]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat?.isSymbolicLink() || (path === file && stat && (!stat.isFile() || stat.size > 262144))) {
+      throw new Error('状态文件异常。')
+    }
+  }
+  return file
 }
 
-function writePersistedIds(dir, ids) {
-  mkdirSync(join(dir, '.plugin-manager'), { recursive: true })
-  writeFileSync(
-    stateFileOf(dir),
-    JSON.stringify({ disabled: [...ids].sort() }, null, 2) + '\n',
-  )
+function readPersistedIds(dir, groups = new Map()) {
+  const file = checkStorage(dir)
+  if (!existsSync(file)) return new Set()
+  const parsed = JSON.parse(readFileSync(file, 'utf8'))
+  if (!Array.isArray(parsed?.disabled)) throw new Error('无法读取关闭记录。')
+  const ids = new Set(parsed.disabled.filter(validId))
+  for (const [id, children] of Object.entries(parsed.skipped ?? {})) {
+    if (ids.has(id) && Array.isArray(children)) groups.set(id, children.filter(validId))
+  }
+  return ids
+}
+
+function writePersistedIds(dir, ids, groups) {
+  const file = checkStorage(dir)
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temp = file + '.' + randomUUID() + '.tmp'
+  try {
+    const data = { disabled: [...ids].sort() }
+    if (groups.size) data.skipped = Object.fromEntries(groups)
+    writeFileSync(temp, JSON.stringify(data, null, 2) + '\n',
+      { flag: 'wx', flush: true, mode: 0o600 })
+    renameSync(temp, file)
+  } finally {
+    try { unlinkSync(temp) } catch {}
+  }
+}
+
+// pnpm may link an entire package. Only trust files inside its resolved root.
+function withinPackage(dir, file) {
+  if (typeof file !== 'string' || isAbsolute(file) || file.includes(':') || file.split(/[\\/]/).includes('..')) return ''
+  try {
+    const target = realpathSync(join(dir, file))
+    const rel = relative(realpathSync(dir), target)
+    const info = lstatSync(target)
+    if (isAbsolute(rel) || rel.startsWith('..') || !info.isFile() || info.size > 1048576) return ''
+    return readFileSafe(target)
+  } catch { return '' }
 }
 
 /** Read a file, returning '' on any failure (missing / unreadable). */
@@ -96,18 +143,23 @@ function readFileSafe(file) {
 function collectInsertIds(patchText) {
   const ids = new Set()
   let insideInsert = false
+  let indent = null
   for (const raw of patchText.split('\n')) {
     const line = raw.replace(/#.*$/, '').trimEnd()
     const trimmed = line.trim()
     if (trimmed === '') continue
     if (/^-\s*insert:\s*$/.test(trimmed)) {
       insideInsert = true
+      indent = null
       continue
     }
     if (!insideInsert) continue
     if (line.startsWith(' ') || line.startsWith('\t')) {
-      const idMatch = /^\s+-\s+id:\s*(\S+)\s*$/.exec(line)
-      if (idMatch) ids.add(idMatch[1])
+      const idMatch = /^(\s+)-\s+id:\s*(['"]?)([\w.-]+)\2\s*$/.exec(line)
+      if (idMatch) {
+        indent ??= idMatch[1]
+        if (idMatch[1] === indent && validId(idMatch[3])) ids.add(idMatch[3])
+      }
       continue
     }
     // A non-indented, non-insert line ends the insert block.
@@ -125,26 +177,26 @@ function collectInsertIds(patchText) {
 function computeUserOwned(dir) {
   const ids = new Set()
   const names = new Set()
-  collectInsertIds(readFileSafe(join(dir, 'cordis.patch.yml'))).forEach((id) => ids.add(id))
+  collectInsertIds(withinPackage(dir, 'cordis.patch.yml')).forEach((id) => ids.add(id))
 
   let manifest
   try {
-    manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    manifest = JSON.parse(withinPackage(dir, 'package.json'))
   } catch {
     return { ids, names }
   }
   const deps = manifest.dependencies ?? {}
   for (const depName of Object.keys(deps)) {
-    if (INBOX_BUNDLES.has(depName)) continue
+    if (!safePackage(depName) || INBOX_BUNDLES.has(depName) || depName.startsWith('@deepseek-ai/')) continue
     names.add(depName)
     const depDir = join(dir, 'node_modules', depName)
     if (!existsSync(join(depDir, 'package.json'))) continue
     let patchRel = 'cordis.patch.yml'
     try {
-      const depManifest = JSON.parse(readFileSync(join(depDir, 'package.json'), 'utf8'))
+      const depManifest = JSON.parse(withinPackage(depDir, 'package.json'))
       if (depManifest?.dsh?.bundle?.patch) patchRel = depManifest.dsh.bundle.patch
     } catch {}
-    collectInsertIds(readFileSafe(join(depDir, patchRel))).forEach((id) => ids.add(id))
+    collectInsertIds(withinPackage(depDir, patchRel)).forEach((id) => ids.add(id))
   }
   return { ids, names }
 }
@@ -180,9 +232,8 @@ function isTopLevelEntry(entry) {
  * `disabled`).
  */
 function findTopLevelEntry(host, id) {
-  return (
-    loadEntries(host).find((entry) => entry.options?.id === id) || null
-  )
+  const matches = loadEntries(host).filter(entry => isTopLevelEntry(entry) && entry.options?.id === id)
+  return matches.length === 1 ? matches[0] : null
 }
 
 /** The entries a toggle actually targets: group roots expand to children. */
@@ -193,56 +244,82 @@ function toggleTargets(host, id) {
   return [entry]
 }
 
-/**
- * Hot-toggle (dis)enabling of a top-level entry id.
- * @returns {Promise<boolean>} true when at least one live entry was updated.
- */
-async function setEntryDisabled(host, id, flag) {
-  const targets = toggleTargets(host, id)
-  if (!targets.length) return false
-  let ok = false
-  for (const entry of targets) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await entry.update({ disabled: flag ? true : null }, false, true)
-        ok = true
-      } catch {
-        break
+function permitted(entry, owned) {
+  const id = entry?.options?.id
+  const pkg = entry?.options?.name
+  if (!validId(id) || id === SELF_ID || pkg === name || !safePackage(pkg)) return false
+  if (pkg.startsWith('@deepseek-ai/') && !(entry.options.group && pkg === '@deepseek-ai/cordis-plugin-group')) return false
+  return owned.ids.has(id) || owned.names.has(pkg)
+}
+
+// Current Cordis retains the disposed Fiber on its entry and clears uid.
+// Older loaders clear the whole reference. A running row has neither marker.
+function running(entry) {
+  return entry.fiber != null && entry.fiber.uid !== null
+}
+
+// Keep the original option for each touched loader row. Roll back on partial
+// group failure, loader refusal, or a failed state-file replacement.
+async function changeEntries(host, changes, commit) {
+  const undo = []
+  try {
+    for (const [id, disabled, skipped = []] of changes) {
+      const targets = toggleTargets(host, id)
+      if (!targets.length) throw new Error()
+      for (const entry of targets) {
+        if (!disabled && skipped.includes(entry.options?.id)) continue
+        if (entry.options?.id === SELF_ID || entry.options?.name === name ||
+            entry.options?.name?.startsWith('@deepseek-ai/')) throw new Error()
+        const previous = entry.options?.disabled ?? null
+        if (running(entry) !== disabled && Boolean(previous) === disabled) continue
+        undo.push([entry, previous])
+        await entry.update({ disabled: disabled || null }, false, true)
+        if (!disabled) await entry.fiber?.await?.()
+        if (running(entry) === disabled) throw new Error()
       }
-      const live = entry.fiber !== undefined
-      if (live !== flag) break
-      await new Promise((resolve) => setTimeout(resolve, 200))
     }
+    commit()
+  } catch {
+    let restored = true
+    for (const [entry, disabled] of undo.reverse()) {
+      try {
+        await entry.update({ disabled }, false, true)
+        if (!disabled) await entry.fiber?.await?.()
+        if (running(entry) === Boolean(disabled)) restored = false
+      } catch { restored = false }
+    }
+    return restored ? '操作失败，已尝试恢复，请刷新并检查目录权限。' : '操作失败，部分状态未能恢复，请重启 DSH 后核对。'
   }
-  return ok
 }
 
 /** Current on/off state for one top-level entry (group => any child live). */
 function entryEnabled(entry) {
   if (entry.options.group && entry.subtree) {
-    return [...entry.subtree.entries()].some((child) => child.fiber !== undefined)
+    return [...entry.subtree.entries()].some(running)
   }
-  return entry.fiber !== undefined
+  return running(entry)
 }
 
 /** Build the API-facing plugin list. */
 function listPlugins(host, dir, persistedIds) {
   const owned = computeUserOwned(dir)
   const rows = []
-  for (const entry of loadEntries(host)) {
+  const entries = loadEntries(host).filter(isTopLevelEntry)
+  const unique = new Map()
+  for (const entry of entries) {
+    const id = entry.options?.id
+    unique.set(id, unique.has(id) ? null : entry)
+  }
+  for (const entry of entries) {
     const rawId = entry.options?.id
-    if (!rawId || !isTopLevelEntry(entry)) continue
+    if (!validId(rawId)) continue
     const enabled = entryEnabled(entry)
-    const managed =
-      owned.ids.has(rawId) || owned.names.has(entry.options?.name)
-    const core =
-      !managed &&
-      entry.options?.name !== undefined &&
-      entry.options?.name !== SELF_ID
-    const protectedEntry = !managed || rawId === SELF_ID
+    const managed = permitted(entry, owned) && unique.get(rawId) === entry
+    const core = !managed
+    const protectedEntry = !managed
     rows.push({
       id: rawId,
-      name: entry.options?.name ?? rawId,
+      name: safePackage(entry.options?.name) ? entry.options.name : rawId,
       group: Boolean(entry.options?.group),
       enabled,
       disabled: !enabled,
@@ -263,17 +340,6 @@ function listPlugins(host, dir, persistedIds) {
 // ---------------------------------------------------------------------------
 // HTTP routes
 // ---------------------------------------------------------------------------
-
-function sameOrigin(request) {
-  const origin = request.headers.origin
-  const host = request.headers.host
-  if (origin === undefined || host === undefined) return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
-  }
-}
 
 async function readJsonBody(request) {
   const chunks = []
@@ -296,171 +362,131 @@ function sendJson(response, status, payload) {
 }
 
 /** Register routes + boot-replay/self-heal; returns a disposer. */
-function mount(host, dir) {
-  const persisted = readPersistedIds(dir)
-  // Ids currently being toggled by an explicit user action. The self-healing
-  // guard below must not fight an explicit re-enable: re-enabling an entry
-  // re-inits its fiber, which emits `internal/plugin` while the id may still
-  // be present in `persisted` — without this guard the guard would re-disable
-  // the very plugin the user just turned on (an off-by-one where a second
-  // click only clears the badge but not re-enable).
-  const inFlight = new Set()
+function mount(host, dir, allowedOrigin) {
+  let persisted, readOnly = false, groups = new Map()
+  try { persisted = readPersistedIds(dir, groups) }
+  catch { persisted = new Set(); readOnly = true }
   const disposers = []
+  let disposed = false
+  let busy = false
+  let pending = false
+  let timer
 
-  // Replay persisted disables at boot. Entries may not exist yet, so the
-  // self-healing guard below finishes the job when they come up.
-  for (const id of persisted) void setEntryDisabled(host, id, true)
-
-  // Self-heal: re-assert every persisted disable whenever any plugin fiber
-  // comes up (a config reload or a racing init can otherwise bring a
-  // persisted-disabled plugin back). setEntryDisabled is idempotent and
-  // expands groups to their children, so re-asserting the full set is safe.
-  const onPlugin = () => {
-    for (const id of persisted) {
-      if (inFlight.has(id)) continue
-      void setEntryDisabled(host, id, true)
-    }
+  function scheduleReplay() {
+    if (disposed || !persisted.size || readOnly) return
+    if (busy) { pending = true; return }
+    if (timer) return
+    timer = setTimeout(async () => {
+      timer = undefined
+      if (disposed) return
+      if (busy) { pending = true; return }
+      busy = true
+      try {
+        const owned = computeUserOwned(dir)
+        for (const id of persisted) {
+          if (disposed) break
+          const entry = findTopLevelEntry(host, id)
+          if (!permitted(entry, owned) || !entryEnabled(entry)) continue
+          const failure = await changeEntries(host, [[id, true]], () => {})
+          if (failure) host.logger?.warn?.('[plugin-manager] 无法恢复一个插件的关闭状态，请在设置中核对。')
+        }
+      } catch {
+        host.logger?.warn?.('[plugin-manager] 暂时无法恢复插件状态。')
+      } finally { busy = false; pending = false }
+    }, 30)
   }
-  if (typeof host.on === 'function') host.on('internal/plugin', onPlugin)
+  scheduleReplay()
+  const release = host.on?.('internal/plugin', scheduleReplay)
 
-  disposers.push(
-    host.webServer.register({
-      kind: 'exact',
-      path: '/plugin-manager/list',
-      handler: (request, response) => {
-        // GET list is read-only and served on the loopback-bound web server,
-        // so it needs no Origin header. (A same-origin GET fetch sends no
-        // Origin at all; requiring one would 403 the panel itself — that was
-        // the original "untrusted origin" bug.)
-        if (request.method !== 'GET') {
-          response.writeHead(405, { allow: 'GET' })
-          response.end()
-          return
-        }
-        try {
-          sendJson(response, 200, {
-            profile: dir,
-            self: SELF_ID,
-            plugins: listPlugins(host, dir, persisted),
-          })
-        } catch (error) {
-          sendJson(response, 500, {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-      },
-    }),
-  )
-
-  disposers.push(
-    host.webServer.register({
-      kind: 'exact',
-      path: '/plugin-manager/toggle',
-      handler: async (request, response) => {
-        if (request.method !== 'POST') {
-          response.writeHead(405, { allow: 'POST' })
-          response.end()
-          return
-        }
-        if (!sameOrigin(request)) {
-          sendJson(response, 403, { error: 'untrusted origin' })
-          return
-        }
-        let body
-        try {
-          body = await readJsonBody(request)
-        } catch (error) {
-          sendJson(response, 400, { error: 'bad json body' })
-          return
-        }
-        const id = typeof body.id === 'string' ? body.id : ''
-        const enabled = Boolean(body.enabled)
-        const target = findTopLevelEntry(host, id)
-        if (!id || !target || !isTopLevelEntry(target)) {
-          sendJson(response, 404, { error: 'plugin entry not found' })
-          return
-        }
-        if (id !== SELF_ID && !ownedCheck(host, dir, id)) {
-          sendJson(response, 404, {
-            error: 'plugin is not manageable (core component)',
-          })
-          return
-        }
-        // Never disable the manager itself — you'd lose the panel mid-use.
-        if (id === SELF_ID) {
-          sendJson(response, 200, { ok: true, plugin: { id, enabled: true } })
-          return
-        }
-        try {
-          inFlight.add(id)
-          const ok = await setEntryDisabled(host, id, !enabled)
-          if (!ok) {
-            sendJson(response, 502, { error: 'no live loader entry to toggle' })
-            return
+  function register(path, method, handle) {
+    disposers.push(host.webServer.register({
+      kind: 'exact', path: '/plugin-manager/' + path,
+      handler: async (req, res) => {
+        const reply = (code, data) => sendJson(res, code, data)
+        if (req.method !== method) return reply(405, { error: '请求方法不正确。' })
+        if (!fromPanel(req, name, allowedOrigin)) return reply(403, { error: '请在本机 DSH 设置页重试。' })
+        if (disposed) return reply(503, { error: '管理器已关闭。' })
+        const writing = method === 'POST'
+        if (writing && readOnly) return reply(503, { error: '状态文件异常，请先备份并检查文件。' })
+        if (writing && busy) return reply(409, { error: '另一项操作正在进行，请稍后重试。' })
+        if (writing) busy = true
+        try { await handle(req, reply) }
+        catch { reply(500, { error: '插件管理操作失败，请刷新后重试。' }) }
+        finally {
+          if (writing) {
+            busy = false
+            if (pending) { pending = false; scheduleReplay() }
           }
-          if (enabled) persisted.delete(id)
-          else persisted.add(id)
-          writePersistedIds(dir, persisted)
-          sendJson(response, 200, { ok: true, flipped: !enabled, plugin: { id, enabled } })
-        } catch (error) {
-          sendJson(response, 500, {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        } finally {
-          inFlight.delete(id)
         }
       },
-    }),
-  )
+    }))
+  }
 
-  disposers.push(
-    host.webServer.register({
-      kind: 'exact',
-      path: '/plugin-manager/reset',
-      handler: async (request, response) => {
-        if (request.method !== 'POST') {
-          response.writeHead(405, { allow: 'POST' })
-          response.end()
-          return
-        }
-        if (!sameOrigin(request)) {
-          sendJson(response, 403, { error: 'untrusted origin' })
-          return
-        }
-        try {
-          const ids = [...persisted]
-          for (const id of ids) inFlight.add(id)
-          for (const id of ids) await setEntryDisabled(host, id, false)
-          persisted.clear()
-          writePersistedIds(dir, persisted)
-          sendJson(response, 200, { ok: true, cleared: true })
-        } catch (error) {
-          sendJson(response, 500, {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        } finally {
-          inFlight.clear()
-        }
-      },
-    }),
-  )
+  register('list', 'GET', (_, reply) => reply(200, {
+    self: SELF_ID, readOnly, plugins: listPlugins(host, dir, persisted),
+  }))
+
+  async function save(changes, next, reply) {
+    // Remember children already off before this group was disabled. A reset
+    // should never enable a component the user had disabled independently.
+    const nextGroups = new Map(groups)
+    const plan = changes.map(([id, disabled]) => {
+      if (disabled && !persisted.has(id) && findTopLevelEntry(host, id)?.options?.group) {
+        const skipped = toggleTargets(host, id).filter(e => e.options.disabled === true)
+          .map(e => e.options.id).filter(validId)
+        if (skipped.length) nextGroups.set(id, skipped)
+      }
+      return [id, disabled, groups.get(id)]
+    })
+    for (const id of nextGroups.keys()) if (!next.has(id)) nextGroups.delete(id)
+    const error = await changeEntries(host, plan, () => {
+      if (disposed) throw new Error()
+      const observed = new Map()
+      const disk = readPersistedIds(dir, observed)
+      if (disk.size !== persisted.size || [...disk].some(id => !persisted.has(id)) ||
+          JSON.stringify([...observed]) !== JSON.stringify([...groups])) throw new Error()
+      writePersistedIds(dir, next, nextGroups)
+      groups = nextGroups
+      persisted = next
+    })
+    if (error) { reply(502, { error }); return false }
+    return true
+  }
+  register('toggle', 'POST', async (req, reply) => {
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+      return reply(415, { error: '请选择插件后再试。' })
+    }
+    let body
+    try { body = await readJsonBody(req) } catch {}
+    if (!validId(body?.id) || typeof body?.enabled !== 'boolean') {
+      return reply(400, { error: '插件名称或开关值不正确。' })
+    }
+    const { id, enabled } = body
+    if (!permitted(findTopLevelEntry(host, id), computeUserOwned(dir))) {
+      return reply(403, { error: '该组件不可切换。' })
+    }
+    const next = new Set(persisted)
+    if (enabled) next.delete(id)
+    else next.add(id)
+    if (await save([[id, !enabled]], next, reply)) reply(200, { ok: true, plugin: { id, enabled } })
+  })
+  register('reset', 'POST', async (_, reply) => {
+    const owned = computeUserOwned(dir)
+    const changes = [...persisted]
+      .filter(id => permitted(findTopLevelEntry(host, id), owned)).map(id => [id, false])
+    if (await save(changes, new Set(), reply)) reply(200, { ok: true, cleared: true })
+  })
 
   return () => {
-    if (typeof host.off === 'function') host.off('internal/plugin', onPlugin)
+    disposed = true
+    clearTimeout(timer)
+    if (typeof release === 'function') release()
+    else host.off?.('internal/plugin', scheduleReplay)
     for (const dispose of disposers) {
       if (typeof dispose === 'function') dispose()
       else if (typeof dispose?.then === 'function') void dispose.then((d) => d?.())
     }
   }
-}
-
-function ownedCheck(host, dir, id) {
-  const owned = computeUserOwned(dir)
-  const entry = findTopLevelEntry(host, id)
-  return (
-    owned.ids.has(id) ||
-    (entry ? owned.names.has(entry.options?.name) : false)
-  )
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +499,7 @@ export function apply(ctx, config = {}) {
 
   ctx.inject(['webServer', 'loader'], (hostContext) => {
     hostContext.effect(
-      () => mount(hostContext, dir),
+      () => mount(hostContext, dir, config?.allowedOrigin),
       'dsh-plugin-manager: http routes',
     )
   })

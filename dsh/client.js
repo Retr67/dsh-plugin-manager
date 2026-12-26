@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
     }
 
     function labelFor(p) {
-      return LABELS[p.id] || p.name || p.id
+      return Object.hasOwn(LABELS, p.id) ? LABELS[p.id] : p.name || p.id
     }
 
     function subtextFor(p) {
@@ -109,11 +109,12 @@ window.__ModuleLoader__.load({
 
       var load = useCallback(function () {
         setError('')
-        fetch('/plugin-manager/list', { headers: { Accept: 'application/json' } })
+        return fetch('/plugin-manager/list', { headers: { 'X-DSH-Plugin': 'dsh-plugin-manager' }, signal: AbortSignal.timeout(10000) })
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
-            setPlugins(data.plugins || [])
+            if (data.readOnly) setError('无法读取关闭记录，已暂停操作。请先备份并检查状态文件。')
+            setPlugins((data.plugins || []).map(p => data.readOnly ? { ...p, protected: true } : p))
           })
           .catch(function (err) { setError('加载失败：' + err.message) })
       }, [])
@@ -142,11 +143,13 @@ window.__ModuleLoader__.load({
       function toggle(p) {
         if (working) return
         var target = !p.enabled
+        setNote('')
         setWorking(p.id)
         setError('')
         fetch('/plugin-manager/toggle', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-DSH-Plugin': 'dsh-plugin-manager' },
+          signal: AbortSignal.timeout(20000),
           body: JSON.stringify({ id: p.id, enabled: target }),
         })
           .then(function (res) { return res.json() })
@@ -164,10 +167,11 @@ window.__ModuleLoader__.load({
       }
 
       function resetAll() {
-        if (working) return
+        if (working || !window.confirm('恢复由本管理器关闭的插件？')) return
+        setNote('')
         setWorking('__reset__')
         setError('')
-        fetch('/plugin-manager/reset', { method: 'POST' })
+        fetch('/plugin-manager/reset', { method: 'POST', headers: { 'X-DSH-Plugin': 'dsh-plugin-manager' }, signal: AbortSignal.timeout(20000) })
           .then(function (res) { return res.json() })
           .then(function (data) {
             if (!data || data.error) throw new Error((data && data.error) || 'unknown error')
@@ -186,7 +190,7 @@ window.__ModuleLoader__.load({
       var others = (plugins || []).filter(function (p) { return !p.managed })
 
       function switchFor(p) {
-        var locked = Boolean(p.protected || working === p.id)
+        var locked = Boolean(p.protected || working)
         return React.createElement('button', {
           className: 'dpm-switch',
           role: 'switch',
@@ -195,7 +199,7 @@ window.__ModuleLoader__.load({
           'data-on': String(p.enabled),
           'data-locked': String(Boolean(p.protected)),
           'data-busy': String(working === p.id),
-          disabled: p.protected ? true : undefined,
+          disabled: locked,
           onClick: function () { toggle(p) },
         })
       }
@@ -212,7 +216,9 @@ window.__ModuleLoader__.load({
       }
 
       var body
-      if (plugins === null) {
+      if (plugins === null && error) {
+        body = null
+      } else if (plugins === null) {
         body = React.createElement('div', { className: 'dpm-empty' }, '加载中…')
       } else if (!managed.length && !others.length) {
         body = React.createElement('div', { className: 'dpm-empty' }, '暂无可管理的插件')
@@ -249,14 +255,14 @@ window.__ModuleLoader__.load({
           '查看并临时打开/关闭插件：默认自动刷新页面使前端界面完全生效（无需重启 dsh）；可切到手动刷新；关闭状态会跨重启保持。'),
         modeRow,
         note ? React.createElement('div', { className: 'dpm-note' }, note) : null,
-        error ? React.createElement('div', { className: 'dpm-err' }, error) : null,
+        error ? React.createElement('div', { className: 'dpm-err', role: 'alert' }, error) : null,
         body,
         React.createElement('div', { className: 'dpm-bar' },
           React.createElement('button', {
             className: 'dpm-btn',
-            disabled: working ? true : undefined,
+            disabled: !!working || !managed.some(p => p.persisted && !p.protected),
             onClick: function () { resetAll() },
-          }, '全部恢复开启'),
+          }, '恢复已关闭的插件'),
           React.createElement('button', {
             className: 'dpm-btn',
             disabled: working ? true : undefined,

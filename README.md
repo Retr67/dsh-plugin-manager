@@ -6,37 +6,14 @@ DeepSeek Harness (DSH) 插件管理器：在 WebUI **设置 → 插件 → 插�
 - **系统组件**（只读）：DSH 自带的 host/web 基础设施，只展示、不提供开关，避免误关导致 Harness 起不来。
 - 开关**无需重启 dsh**：走的是 Cordis loader 的 `entry.update({ disabled })`（与官方 dsh-market 主题开关同一条路）。默认在切换后**自动刷新网页**，让带前端界面的插件（桌宠、侧边栏等）也立即完全生效；也可在面板里切到**手动刷新**模式（选择保存在浏览器 localStorage）。
 - **跨重启保持**：被关闭的插件 id 会记在 `<profile>/.plugin-manager/state.json`，下次启动时自动回放为关闭，直到你把它打开。
-- 「全部恢复开启」按钮一键清空所有保持关闭的插件。
+- 「恢复已关闭的插件」会在确认后重新启用由本管理器关闭的可管理插件。
 
-## 环境要求
 
-- [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness)
-- Node.js（含 `npx`）
-- Windows / macOS / Linux 均可
+## 安装与卸载
 
-## 安装（一行命令）
+使用已有的 DSH、Node.js 与 npm。在此目录运行 `node manage.mjs install web`。Windows 也可运行 `.\install.ps1`，macOS 或 Linux 可运行 `sh install.sh`。默认在本地打包，安装后重启目标 DSH，再刷新网页。请保留 `.dsh-packages`，DSH 可能继续引用其中的文件。
 
-在任意终端执行（默认安装到 `web` profile）：
-
-```bash
-npx -y @deepseek-ai/dsh plugin --profile web add https://github.com/Retr67/dsh-plugin-manager.git
-```
-
-> 该命令会：① 安装依赖；② 检测到包声明了 `dsh.bundle`，自动把插件加进 `dsh.profile.bundles`（下次启动自动加载）。
-
-如果你的 `dsh` 已全局可用，也可以直接：
-
-```bash
-dsh plugin --profile web add https://github.com/Retr67/dsh-plugin-manager.git
-```
-
-### 安装到其他 profile
-
-把 `web` 换成你的 profile 名：
-
-```bash
-npx -y @deepseek-ai/dsh plugin --profile myprofile add https://github.com/Retr67/dsh-plugin-manager.git
-```
+用 `node manage.mjs upgrade web` 升级，用 `node manage.mjs remove web` 卸载。将 `web` 换为你的配置名。若未自动找到 DSH，请通过 `DSH_CLI` 指向本机已安装的命令行入口 `bin.js`。操作前备份目标配置与原安装包。回退可重新安装可信旧包，再按需恢复设置。
 
 ## 使用
 
@@ -47,36 +24,14 @@ npx -y @deepseek-ai/dsh plugin --profile myprofile add https://github.com/Retr67
    - **系统组件（只读）**：只展示，不提供开关，防止误关导致 Harness 起不来。
 4. 刷新模式：
    - 默认**自动刷新**：开关后页面自动刷新，带前端界面的插件也会立即完全生效。
-   - 可切到**手动刷新**：开关后不自动刷新，点面板里的「刷新」或手动刷新网页后生效（选择会保存在浏览器 localStorage）。
+   - 可切到**手动刷新**：开关后不自动刷新，面板的「刷新」仅更新列表，刷新整个网页可重载前端（选择会保存在浏览器 localStorage）。
 
-## 卸载
+## 状态与恢复
 
-```bash
-npx -y @deepseek-ai/dsh plugin --profile web remove dsh-plugin-manager
-```
-
-## 目录结构
-
-```
-dsh-plugin-manager/
-├── package.json        # dsh.bundle + dsh.client 声明
-├── cordis.patch.yml    # 挂载 plugin-manager 主机条目
-├── dsh/
-│   ├── index.js        # 主机端：HTTP API + loader 枚举/开关 + 状态持久化
-│   └── client.js       # 浏览器端：注册 设置→插件→插件管理 标签页（React）
-├── install.ps1         # Windows 一键安装脚本（内部即标准 npx 命令）
-├── install.sh          # POSIX 一键安装脚本（内部即标准 npx 命令）
-├── README.md
-└── LICENSE             # MIT
-```
-
-> install.ps1 / install.sh 只是标准命令的便捷封装，默认安装源是上面的 GitHub 仓库；不以自定义 `file:` 路径作为主安装方式。
-
-## 与官方机制的关系
-
-- 不对 `package.json` 的 `dsh.profile.bundles` 做热增删（那需要重启生效），而是对**运行中的 loader entry** 做热开关——这是 dsh-market 主题切换验证过的做法。
-- 状态持久化、启动回放、自愈守卫（`internal/plugin` 事件）同样移植自 dsh-market。
-- group 插件（如把某个插件包包裹成 group 的宿主）无法直接置 `disabled`，管理器会自动改为开关其子条目。
+- 管理器自身和系统组件只读。只处理当前配置可识别的顶层插件及受支持的分组。权限不明的条目保持只读。
+- 状态文件为 `<profile>/.plugin-manager/state.json`。更改在临时文件中完成，再替换正式文件。更新失败会尝试恢复原开关。请以刷新后的列表为准。
+- 如果状态文件损坏，管理器会进入只读模式。停止 DSH 后先备份该文件，再恢复已知正常的副本，或将损坏文件改名保留后重启。后一种方式会取消此前保存的关闭记录。
+- 自动刷新默认开启。若页面有未提交的输入，可先切到手动刷新。卸载不会自动删除历史关闭记录。
 
 ## HTTP API（同源校验）
 
@@ -86,14 +41,9 @@ dsh-plugin-manager/
 | POST | `/plugin-manager/toggle` | `{ id, enabled }` 热开关某个插件 |
 | POST | `/plugin-manager/reset`  | 恢复所有被保持关闭的插件 |
 
-POST 接口（`toggle`/`reset`）做了 Origin === Host 的同源校验；GET 列表是只读、且只暴露在回环地址绑定的 web server 上，不再要求 Origin 头（同源 GET fetch 默认不携带 Origin，要求它会导致面板报 `untrusted origin`）。
 
-## 安全
+## 访问范围
 
-- 主机端仅使用 node 内置模块（fs/os/path），无网络调用、无子进程、无 eval。
-- 客户端用 React 渲染插件名（自动转义，无 XSS），所有请求都是同源 fetch。
-- 管理器自己（`plugin-manager`）不会被关闭；系统组件不会提供开关。
+默认从本机的 `localhost`、`127.0.0.1` 或 `[::1]` 访问。升级后请刷新网页，让面板带上新版请求标记。反向代理部署可在本插件条目的 `config.allowedOrigin` 中明确指定唯一 HTTPS 来源，如 `https://dsh.example.invalid`，不带路径或末尾斜杠。代理须保留正确的 Host，并自行负责登录验证。来源校验不能代替 DSH 的身份验证。
 
-## License
-
-MIT
+切换要求 JSON 对象和布尔值 `enabled`。列表不返回本机配置目录。运行 `npm test` 可在临时目录验证开关、并发与失败恢复。MIT 许可见 LICENSE。
